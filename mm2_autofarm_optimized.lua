@@ -29,11 +29,14 @@ task.spawn(function()
     local extras = remotes:WaitForChild("Extras")
     local changeLastDevice = extras:WaitForChild("ChangeLastDevice")
 
-    -- Give the character's initial client setup a moment to finish.
+    -- Send the Tablet device signal once every 5 seconds.
     task.wait(1)
-    pcall(function()
-        changeLastDevice:FireServer("Tablet")
-    end)
+    while true do
+        pcall(function()
+            changeLastDevice:FireServer("Tablet")
+        end)
+        task.wait(5)
+    end
 end)
 
 -- =========================
