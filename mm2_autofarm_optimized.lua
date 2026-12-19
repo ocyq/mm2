@@ -44,7 +44,7 @@ end)
 -- =========================
 
 local TWEEN_SPEED = 22
-local SAFE_RADIUS = 300
+local SAFE_RADIUS = 100
 local COIN_LIMIT = 50
 
 local SERVER_HOP_INTERVAL = 15 * 60
