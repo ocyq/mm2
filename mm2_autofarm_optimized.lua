@@ -16,6 +16,26 @@ local TeleportService = game:GetService("TeleportService")
 
 local LocalPlayer = Players.LocalPlayer
 
+-- Wait until the client and character are ready, then set the last device to Tablet.
+task.spawn(function()
+    if not game:IsLoaded() then
+        game.Loaded:Wait()
+    end
+
+    local character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+    if not character then return end
+
+    local remotes = game:GetService("ReplicatedStorage"):WaitForChild("Remotes")
+    local extras = remotes:WaitForChild("Extras")
+    local changeLastDevice = extras:WaitForChild("ChangeLastDevice")
+
+    -- Give the character's initial client setup a moment to finish.
+    task.wait(1)
+    pcall(function()
+        changeLastDevice:FireServer("Tablet")
+    end)
+end)
+
 -- =========================
 -- Settings
 -- =========================
@@ -239,6 +259,11 @@ Footer.TextSize = 9
 Footer.Font = Enum.Font.GothamMedium
 Footer.Parent = MainFrame
 
+-- Keep text and controls above the animated background web.
+for _, guiObject in ipairs({Header, Status, TimerLabel, SpawnButton, NoRenderButton, ForceHopButton, Footer}) do
+    guiObject.ZIndex = 5
+end
+
 -- =========================
 -- Utility functions
 -- =========================
@@ -417,64 +442,144 @@ local function SetVisualProperty(object, property, value)
     pcall(function() object[property] = value end)
 end
 
+local CosmicAnimationConnection = nil
+
+local function StopCosmicWeb()
+    if CosmicAnimationConnection then
+        CosmicAnimationConnection:Disconnect()
+        CosmicAnimationConnection = nil
+    end
+    CosmicGui.Enabled = false
+    local oldCanvas = MainFrame:FindFirstChild("CosmicWebCanvas")
+    if oldCanvas then oldCanvas:Destroy() end
+end
+
 local function BuildCosmicWeb()
-    CosmicGui:ClearAllChildren()
+    StopCosmicWeb()
+
+    -- Draw directly over the panel background, not in a separate ScreenGui.
+    -- This keeps the effect aligned with the GUI and avoids covering its buttons.
+    CosmicGui.Enabled = false
+
     local canvas = Instance.new("Frame")
+    canvas.Name = "CosmicWebCanvas"
     canvas.BackgroundTransparency = 1
-    canvas.Position = MainFrame.Position
-    canvas.Size = MainFrame.Size
-    canvas.Parent = CosmicGui
+    canvas.BorderSizePixel = 0
+    canvas.Position = UDim2.fromScale(0, 0)
+    canvas.Size = UDim2.fromScale(1, 1)
+    canvas.ZIndex = 2
+    canvas.Active = false
+    canvas.Parent = MainFrame
+
+    local rng = Random.new()
     local nodes = {}
-    local width, height = 340, 210
+    local lines = {}
+    local nodeCount = 22
+    local canvasWidth, canvasHeight = 340, 218
 
-    for i = 1, 17 do
-        nodes[i] = Vector2.new(
-            math.random(12, width - 12),
-            math.random(15, height - 15)
-        )
-    end
-
-    local function addLine(a, b)
-        local delta = b - a
-        local line = Instance.new("Frame")
-        line.AnchorPoint = Vector2.new(0, 0.5)
-        line.Position = UDim2.fromOffset(a.X, a.Y)
-        line.Size = UDim2.fromOffset(delta.Magnitude, 1)
-        line.Rotation = math.deg(math.atan2(delta.Y, delta.X))
-        line.BackgroundColor3 = Color3.fromRGB(93, 159, 255)
-        line.BackgroundTransparency = 0.48
-        line.BorderSizePixel = 0
-        line.Parent = canvas
-    end
-
-    -- Connect each node to its two nearest neighbours for a constellation/web look.
-    for i, point in ipairs(nodes) do
-        local nearest = {}
-        for j, other in ipairs(nodes) do
-            if i ~= j then
-                table.insert(nearest, { index = j, distance = (point - other).Magnitude })
-            end
-        end
-        table.sort(nearest, function(a, b) return a.distance < b.distance end)
-        for k = 1, math.min(2, #nearest) do
-            if nearest[k].distance < 125 then
-                addLine(point, nodes[nearest[k].index])
-            end
-        end
-    end
-
-    for _, point in ipairs(nodes) do
+    for i = 1, nodeCount do
         local dot = Instance.new("Frame")
+        dot.Name = "WebNode"
         dot.AnchorPoint = Vector2.new(0.5, 0.5)
-        dot.Position = UDim2.fromOffset(point.X, point.Y)
-        dot.Size = UDim2.fromOffset(3, 3)
-        dot.BackgroundColor3 = Color3.fromRGB(147, 205, 255)
+        dot.Size = UDim2.fromOffset(rng:NextInteger(2, 4), rng:NextInteger(2, 4))
+        dot.Position = UDim2.fromOffset(rng:NextNumber(8, canvasWidth - 8), rng:NextNumber(8, canvasHeight - 8))
+        dot.BackgroundColor3 = Color3.fromRGB(143, 196, 255)
+        dot.BackgroundTransparency = 0.12
         dot.BorderSizePixel = 0
+        dot.ZIndex = 3
         dot.Parent = canvas
+
         local round = Instance.new("UICorner")
         round.CornerRadius = UDim.new(1, 0)
         round.Parent = dot
+
+        local glow = Instance.new("UIStroke")
+        glow.Color = Color3.fromRGB(115, 145, 255)
+        glow.Thickness = 1
+        glow.Transparency = 0.45
+        glow.Parent = dot
+
+        nodes[i] = {
+            x = rng:NextNumber(8, canvasWidth - 8),
+            y = rng:NextNumber(8, canvasHeight - 8),
+            vx = rng:NextNumber(-10, 10),
+            vy = rng:NextNumber(-8, 8),
+            phase = rng:NextNumber(0, math.pi * 2),
+            gui = dot,
+            glow = glow
+        }
     end
+
+    -- A reusable line pool avoids creating/destroying Instances every frame.
+    local maxLines = nodeCount * 3
+    for i = 1, maxLines do
+        local line = Instance.new("Frame")
+        line.Name = "WebLine"
+        line.AnchorPoint = Vector2.new(0, 0.5)
+        line.BorderSizePixel = 0
+        line.BackgroundColor3 = Color3.fromRGB(105, 143, 255)
+        line.BackgroundTransparency = 1
+        line.Size = UDim2.fromOffset(0, 1)
+        line.ZIndex = 2
+        line.Parent = canvas
+        lines[i] = line
+    end
+
+    local RunService = game:GetService("RunService")
+    local elapsed = 0
+
+    CosmicAnimationConnection = RunService.RenderStepped:Connect(function(dt)
+        if not NoRenderEnabled or not canvas.Parent then
+            StopCosmicWeb()
+            return
+        end
+
+        -- Keep the canvas sized to the actual panel.
+        canvasWidth = math.max(MainFrame.AbsoluteSize.X, 1)
+        canvasHeight = math.max(MainFrame.AbsoluteSize.Y, 1)
+        elapsed = elapsed + math.min(dt, 0.05)
+
+        for _, node in ipairs(nodes) do
+            node.x = node.x + node.vx * dt
+            node.y = node.y + node.vy * dt
+
+            -- Softly bounce from the panel edges.
+            if node.x < 7 then node.x = 7; node.vx = math.abs(node.vx) end
+            if node.x > canvasWidth - 7 then node.x = canvasWidth - 7; node.vx = -math.abs(node.vx) end
+            if node.y < 7 then node.y = 7; node.vy = math.abs(node.vy) end
+            if node.y > canvasHeight - 7 then node.y = canvasHeight - 7; node.vy = -math.abs(node.vy) end
+
+            node.gui.Position = UDim2.fromOffset(node.x, node.y)
+            local pulse = (math.sin(elapsed * 1.8 + node.phase) + 1) * 0.5
+            node.gui.BackgroundTransparency = 0.12 + pulse * 0.42
+            node.glow.Transparency = 0.28 + pulse * 0.48
+        end
+
+        local lineIndex = 0
+        local maxDistance = 112
+        for i = 1, #nodes do
+            local a = nodes[i]
+            for j = i + 1, #nodes do
+                local b = nodes[j]
+                local dx, dy = b.x - a.x, b.y - a.y
+                local distance = math.sqrt(dx * dx + dy * dy)
+
+                if distance < maxDistance and lineIndex < maxLines then
+                    lineIndex = lineIndex + 1
+                    local line = lines[lineIndex]
+                    line.Position = UDim2.fromOffset(a.x, a.y)
+                    line.Size = UDim2.fromOffset(distance, 1)
+                    line.Rotation = math.deg(math.atan2(dy, dx))
+                    line.BackgroundTransparency = 0.76 + 0.2 * (distance / maxDistance)
+                end
+            end
+        end
+
+        for i = lineIndex + 1, maxLines do
+            lines[i].BackgroundTransparency = 1
+            lines[i].Size = UDim2.fromOffset(0, 1)
+        end
+    end)
 end
 
 local function SetNoRender(enabled)
@@ -509,7 +614,6 @@ local function SetNoRender(enabled)
         lighting.FogEnd = 1000000
 
         BuildCosmicWeb()
-        CosmicGui.Enabled = true
         NoRenderButton.Text = "NO RENDER: ON"
         NoRenderButton.BackgroundColor3 = Color3.fromRGB(34, 125, 133)
     else
@@ -532,7 +636,7 @@ local function SetNoRender(enabled)
         end
         OriginalLighting = {}
 
-        CosmicGui.Enabled = false
+        StopCosmicWeb()
         NoRenderButton.Text = "NO RENDER: OFF"
         NoRenderButton.BackgroundColor3 = Color3.fromRGB(69, 57, 125)
     end
